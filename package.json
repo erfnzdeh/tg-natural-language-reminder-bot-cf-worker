@@ -1,0 +1,25 @@
+{
+  "name": "tg-natural-language-reminder-bot-cf-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "deploy": "cf deploy",
+    "types": "cf workers types",
+    "typecheck": "cf workers types >/dev/null && tsc --noEmit",
+    "test": "vitest run",
+    "try": "node scripts/try.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "cf": "^1.1.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261210.1": true
+  }
+}
