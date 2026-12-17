@@ -16,8 +16,12 @@ const nowArg = opt("--now");
 const now = nowArg ? Date.parse(nowArg) : Date.now();
 const fmt = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(t);
 console.log(`now: ${fmt(now)} (${zone})`);
+const show = (w: NonNullable<ReturnType<typeof parse>["when"]>) => (w.kind === "once" ? fmt(w.at) : `${fmt(w.at)}  [${describeRule(w.rule, zone, "en")}]`);
 for (const text of args) {
 	const p = parse(text, { now, zone });
-	const when = !p.when ? "no time" : p.when.kind === "once" ? fmt(p.when.at) : `${fmt(p.when.at)}  [${describeRule(p.when.rule, zone, "en")}]`;
-	console.log(`${JSON.stringify(text)}\n   title: ${JSON.stringify(p.title)}\n   when:  ${when}\n   found: ${p.found.join(" | ")}`);
+	const lines = [JSON.stringify(text), `   title: ${JSON.stringify(p.title)}`, `   when:  ${p.when ? show(p.when) : "no time"}`];
+	if (p.alt) lines.push(`   alt:   ${show(p.alt)}`);
+	if (p.defaulted) lines.push("   defaulted: the time of day is the default");
+	lines.push(`   found: ${p.found.join(" | ")}`);
+	console.log(lines.join("\n"));
 }

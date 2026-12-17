@@ -30,6 +30,10 @@ export interface Parsed {
 	/** The reminder's text, with the time phrases taken out. */
 	title: string;
 	when: When | null;
+	/** The other reasonable reading, when the parser had to choose between two. Absent when the text was unambiguous. */
+	alt?: When;
+	/** The time of day came from opts.defaultTime: a date or repeat given with no clock and no part of day. */
+	defaulted?: boolean;
 	/** What was understood, for debugging: component kinds and their text. */
 	found: string[];
 }
@@ -43,7 +47,7 @@ type Part = "morning" | "noon" | "afternoon" | "evening" | "night" | "midnight";
 type Clock = { h: number; mi: number; mer?: Mer; strong: boolean; /** Written as 24-hour (07:30, 0730): no am/pm guessing. */ h24?: boolean };
 type DateSpec =
 	| { k: "rel"; days: number }
-	| { k: "wd"; wd: number; mod?: "this" | "next" | "nextweek" | "after" }
+	| { k: "wd"; wd: number; mod?: "this" | "next" | "nextweek" | "after"; /** Weeks start on Saturday (Persian), not Monday. */ satWeek?: boolean }
 	| { k: "ymd"; y?: number; m: number; d: number; cal?: "jalali" }
 	| { k: "mday"; d: number; cal?: "jalali" }
 	| { k: "nextunit"; unit: "week" | "month" | "year" }
@@ -92,6 +96,7 @@ export function normalize(s: string): string {
 		else if (c >= 0x0660 && c <= 0x0669) r = String(c - 0x0660);
 		else if (ch === "ي" || ch === "ى") r = "ی";
 		else if (ch === "ك") r = "ک";
+		else if (ch === "ۀ") r = "ه"; // "جمعۀ بعد": heh with the ezafe on it
 		else if (ch === "‌" || ch === " " || ch === "\n" || ch === "\t" || ch === "\r") r = " ";
 		else if (ch === "’" || ch === "‘") r = "'";
 		else if (ch === "،") r = ",";
@@ -322,7 +327,8 @@ function clockText(raw: string, allowBare: boolean): Clock | null {
 	}
 	m = new RegExp(`^${T_MER}$`, "u").exec(s);
 	if (m) return clock(Number(m[1]), 0, meridiem(m[2]), true);
-	if (/^(noon|midday)$/.test(s)) return { h: 12, mi: 0, strong: true };
+	// Noon is said in full: no am/pm to guess (12 am would be midnight).
+	if (/^(noon|midday)$/.test(s)) return { h: 12, mi: 0, mer: "pm", strong: true };
 	if (s === "midnight") return { h: 0, mi: 0, strong: true };
 	m = /^(\d{1,2})(\d{2})$/.exec(s);
 	if (m && allowBare) {
@@ -340,6 +346,11 @@ function clockText(raw: string, allowBare: boolean): Clock | null {
 const ONE_CLOCK = `(?:\\d{1,2}[:.]\\d{2}(?:\\s*${MER_NC}${R})?|\\d{1,2}\\s*${MER_NC}${R}|noon|midday|midnight|\\d{3,4}${R}|\\d{1,2}(?:\\s*o'?clock)?${R}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\\s*o'?clock)?${R})`;
 const STRONG_CLOCK = `(?:\\d{1,2}[:.]\\d{2}(?:\\s*${MER_NC}${R})?|\\d{1,2}\\s*${MER_NC}${R}|noon|midday|midnight|\\d{1,2}\\s*o'?clock)`;
 
+/** "at 1 at night", "tonight at 12": hours 1 to 4 and 12 at night are after midnight. */
+function smallHours(part: Part | undefined, h: number): boolean {
+	return part === "night" && (h <= 4 || h === 12);
+}
+
 function partToMer(p: Part | undefined): Mer | undefined {
 	if (p === "morning") return "am";
 	if (p === "afternoon" || p === "evening" || p === "night") return "pm";
@@ -356,7 +367,7 @@ function clockList(text: string, allowBare: boolean, part?: Part): Clock[] | nul
 	}
 	// "at 7 in the evening": the part decides am/pm for bare hours.
 	const pm = partToMer(part);
-	if (pm) for (const c of out) if (!c.mer && c.h >= 1 && c.h <= 12) c.mer = part === "night" && c.h <= 4 ? "am" : pm;
+	if (pm) for (const c of out) if (!c.mer && c.h >= 1 && c.h <= 12) c.mer = smallHours(part, c.h) ? "am" : pm;
 	return out.length ? out : null;
 }
 
@@ -419,7 +430,8 @@ P(`${L}except\\s+((?:${WD_EN_ANY}s?(?:\\s*(?:,|and|&|or)\\s*)?)+)`, (m) => {
 	return days.length && days.every((d) => d >= 0) ? { t: "except", days } : null;
 });
 P(`${L}(?:until|till|til|untill|through|thru|up to)${R}`, () => ({ t: "until" }), 9);
-P(`${L}(?:starting|beginning|from|start)(?:\\s+(?:on|at|from))?${R}`, () => ({ t: "from" }), 9);
+// Not "at": "starting at 9" is the marker and then a clock, which the resolver binds to it.
+P(`${L}(?:starting|beginning|from|start)(?:\\s+(?:on|from))?${R}`, () => ({ t: "from" }), 9);
 P(`${L}for\\s+(?:the\\s+next\\s+)?((?:${EN_NUM_RE})\\s*(?:days?|weeks?|months?|years?))${R}`, (m) => {
 	const d = durEn(m[1]!);
 	return d ? { t: "for", dur: d } : null;
@@ -428,6 +440,18 @@ P(`${L}for\\s+(?:the\\s+next\\s+)?((?:${EN_NUM_RE})\\s*(?:days?|weeks?|months?|y
 P(`${L}(?:from|between)\\s+(${ONE_CLOCK})\\s*(?:to|till|until|and|-|–)\\s*(${ONE_CLOCK})`, (m) => {
 	const a = clockText(m[1]!, true);
 	const b = clockText(m[2]!, true);
+	return a && b ? { t: "window", a, b } : null;
+}, 3);
+
+// "9 to 5", "10am-2pm", "9:30 till 11": a range without "from". With a dash, one end
+// needs a colon or am/pm, so scores and counts ("2-1", "3-4") stay text.
+const RANGE_END = `(?:\\d{1,2}(?:[:.]\\d{2})?(?:\\s*${MER_NC}${R})?|noon|midnight)`;
+P(`${L}(${RANGE_END})\\s*(to|till|until|-|–)\\s*(${RANGE_END})${R}(?![-/.:]?\\d)`, (m, s) => {
+	if (/^[-–]$/.test(m[2]!) && !/[:.]|[ap]/.test(m[1]! + m[3]!)) return null;
+	// "2 to 3 people", "1 to 2 hours" are amounts.
+	if (!hourMayFollow(s.slice(m.index + m[0].length))) return null;
+	const a = clockText(m[1]!.replace(".", ":"), true);
+	const b = clockText(m[3]!.replace(".", ":"), true);
 	return a && b ? { t: "window", a, b } : null;
 }, 3);
 
@@ -470,6 +494,8 @@ P(`${L}(?:at\\s+)?(half|(?:a\\s+)?quarter|\\d{1,2}|${EN_ONES}|ten|twenty|twenty-
 	const mins = q === "half" ? 30 : /quarter/.test(q) ? 15 : num(q.replace(" ", "-"));
 	let h = num(m[3]!);
 	if (!Number.isFinite(mins) || !Number.isFinite(h) || mins >= 60 || h > 12) return null;
+	// In digits, "9 to 5" and "10 till 2" are ranges of hours; "10 minutes to 5" and "ten to five" are 4:50.
+	if (/^\d/.test(q) && /to|till|before/.test(m[2]!) && !/minute/.test(m[0])) return null;
 	let mi = mins;
 	if (/to|till|before/.test(m[2]!)) {
 		h = h === 1 ? 12 : h - 1;
@@ -611,7 +637,7 @@ function faClock(hRaw: string, minRaw: string | undefined, partRaw: string | und
 		else if (c.h === 12) c.mer = "pm";
 	} else {
 		const pm = partToMer(part);
-		if (pm && c.h >= 1 && c.h <= 12) c.mer = part === "night" && c.h <= 4 ? "am" : pm;
+		if (pm && c.h >= 1 && c.h <= 12) c.mer = smallHours(part, c.h) ? "am" : pm;
 		if (part === "morning" && c.h === 12) c.h = 0;
 	}
 	return { t: "time", list: [c] };
@@ -627,10 +653,14 @@ P(`${L}(?:فردا|فردا)\\s*(صبح|ظهر|بعد ?از ?ظهر|عصر|غر�
 P(`${L}امروز${R}`, () => ({ t: "date", date: { k: "rel", days: 0 } }), 4);
 P(`${L}فردا${R}`, () => ({ t: "date", date: { k: "rel", days: 1 } }), 4);
 P(`${L}پس\\s*فردا${R}`, () => ({ t: "date", date: { k: "rel", days: 2 } }), 3);
-P(`${L}(?:(این)\\s+)?(${WD_FA_RE})(?:\\s+(بعد|آینده|دیگه|دیگر|هفته\\s+بعد|هفته\\s+آینده|هفته\\s+دیگه))?${R}`, (m) => {
+// The ezafe may join them: "جمعهٔ بعد", "جمعه‌ی بعد" (the joiner reads as a space here).
+const EZAFE = "(?:\\u0654|\\s?ی)?";
+P(`${L}(?:(این)\\s+)?(${WD_FA_RE})(?:${EZAFE}\\s+(بعد|آینده|دیگه|دیگر|هفته${EZAFE}\\s+(?:بعد|آینده|دیگه)))?${R}`, (m) => {
 	const wd = wdFa(m[2]!);
 	if (wd < 0) return null;
-	return { t: "date", date: { k: "wd", wd, mod: m[3] ? "next" : m[1] ? "this" : undefined } };
+	// "جمعه بعد" is the coming Friday; "جمعه هفته بعد" is Friday of next week.
+	const mod = m[3] ? (/^هفته/.test(m[3]) ? "nextweek" : "next") : m[1] ? "this" : undefined;
+	return { t: "date", date: { k: "wd", wd, mod, satWeek: true } };
 }, 5);
 P(`${L}(هفته|ماه|سال)\\s+(?:بعد|آینده|دیگه|دیگر)${R}`, (m) => ({ t: "date", date: { k: "nextunit", unit: m[1] === "هفته" ? "week" : m[1] === "ماه" ? "month" : "year" } }), 3);
 P(`${L}آخر\\s+(?:این\\s+)?هفته${R}`, () => ({ t: "date", date: { k: "wd", wd: 5 } }));
@@ -680,7 +710,80 @@ function collect(s: string, timeOnly: boolean): Hit[] {
 	hits.sort((a, b) => b.end - b.start - (a.end - a.start) || a.prio - b.prio || a.start - b.start);
 	const taken: Hit[] = [];
 	for (const h of hits) if (!taken.some((t) => h.start < t.end && t.start < h.end)) taken.push(h);
+	const hour = hourAfterDay(s, taken);
+	if (hour) taken.push(hour);
 	return taken.sort((a, b) => a.start - b.start);
+}
+
+// A bare number right after a day word is the hour: "tomorrow 10", "friday 18",
+// "tonight 9", "فردا ۱۰", "جمعه ۱۸ و نیم". Only 0 to 23: the parser reads 24 as
+// 00:00 of that day, which is the night before, not what "friday 24" means.
+//
+// The number is a count rather than an hour when the next word says so. It is
+// taken when the text ends there, when punctuation follows ("tomorrow 10, call
+// mom"), or when the next word is anything else ("tomorrow 10 with the team").
+// It is left alone when the next word is a unit of time or measure ("tomorrow 3
+// hours", "friday 2 days", "5 km"), an English plural ("3 apples", "10 emails",
+// guessed from a final s, but not ss, us or is), an irregular plural or count
+// word ("3 people", "2 more", "10 of them"), a Persian unit or counter ("۳ تا",
+// "۲ نفر", "۱۰ صفحه"), or another number. Only that one word is looked at, so
+// "tomorrow 3 red apples" still reads 3 as 15:00.
+const COUNT_EN = new Set([
+	"people", "persons", "children", "kids", "men", "women", "feet", "teeth", "mice", "geese", "more", "extra", "other", "of",
+	"x", "times", "dozen", "hundred", "thousand", "million", "percent", "pc", "pcs", "kg", "g", "gr", "mg", "lb", "oz", "km", "cm", "mm", "mi", "l", "ml", "k",
+]);
+const NOT_PLURAL_EN = new Set(["its", "was", "has", "does", "goes", "yes", "lets", "thanks", "always", "perhaps", "sometimes", "towards", "afterwards", "besides", "whereas"]);
+const COUNT_FA = new Set([
+	"تا", "عدد", "دونه", "دانه", "نفر", "بار", "کیلو", "گرم", "لیتر", "متر", "کیلومتر", "سانت", "بسته", "صفحه", "جلد", "لیوان", "تومن", "تومان", "ریال", "هزار", "میلیون", "درصد",
+]);
+const UNIT_WORD = new RegExp(`^(?:${UNIT_EN_RE}|${UNIT_FA_RE})$`, "u");
+const HOUR_AFTER = new RegExp(`^\\s+(\\d{1,2})(?![${WORD}])`, "u");
+const FA_MIN_AFTER = new RegExp(`^\\s*و\\s*(نیم|ربع|\\d{1,2}|بیست|سی|چهل|پنجاه|ده|پانزده|پونزده|پنج)(?:\\s*دقیقه)?(?![${WORD}])`, "u");
+
+function hourMayFollow(rest: string): boolean {
+	if (/^\s*$/.test(rest)) return true;
+	if (/^\s*[,;:!?؟.)\-–—](?!\d)/u.test(rest)) return true;
+	const w = /^\s+([^\s,;:!?؟.()\-–—]+)/u.exec(rest);
+	if (!w) return false;
+	const word = w[1]!;
+	if (/^\d/.test(word) || UNIT_WORD.test(word) || COUNT_EN.has(word) || COUNT_FA.has(word)) return false;
+	if (/^[a-z]{2,}s$/.test(word) && !/(?:ss|us|is)$/.test(word) && !NOT_PLURAL_EN.has(word)) return false;
+	return true;
+}
+
+function hourAfterDay(s: string, taken: Hit[]): Hit | null {
+	// A clock said elsewhere wins: "tickets friday 2 at 5pm".
+	if (taken.some((h) => h.comp.t === "time" || h.comp.t === "window")) return null;
+	for (const d of taken) {
+		if (d.comp.t !== "date" || (d.comp.date.k !== "rel" && d.comp.date.k !== "wd")) continue;
+		// "every day until friday 18" is the end of a repeat: leave it to the until rules.
+		if (taken.some((u) => u.comp.t === "until" && u.end <= d.start && /^[\s,]*$/.test(s.slice(u.end, d.start)))) continue;
+		// "tomorow morning 9": a part of day may sit in between.
+		let end = d.end;
+		const part = taken.find((p) => p.comp.t === "part" && p.start >= end && /^\s*$/.test(s.slice(end, p.start)));
+		if (part) end = part.end;
+		const m = HOUR_AFTER.exec(s.slice(end));
+		if (!m) continue;
+		const start = end + m[0].length - m[1]!.length;
+		let stop = end + m[0].length;
+		const h = Number(m[1]);
+		if (h > 23) continue;
+		// "فردا ۱۰ و نیم": Persian minutes after the hour.
+		let mi = 0;
+		const fm = FA_MIN_AFTER.exec(s.slice(stop));
+		if (fm) {
+			mi = fm[1] === "نیم" ? 30 : fm[1] === "ربع" ? 15 : num(fm[1]!);
+			if (!(mi >= 0 && mi <= 59)) continue;
+			stop += fm[0].length;
+		}
+		if (taken.some((t) => start < t.end && t.start < stop)) continue;
+		if (!hourMayFollow(s.slice(stop))) continue;
+		const c: Clock = { h, mi, strong: false };
+		// "tomorrow 07" is written 24-hour style.
+		if (/^0\d$/.test(m[1]!)) c.h24 = true;
+		return { start, end: stop, comp: { t: "time", list: [c] }, prio: 0 };
+	}
+	return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +804,7 @@ function clockMinutes(c: Clock, part: Part | undefined, pick: "am" | "pm" | "aut
 	if (c.mer === "am") h = h === 12 ? 0 : h;
 	else if (c.mer === "pm") h = h < 12 ? h + 12 : h;
 	else if (h >= 1 && h <= 12) {
-		const pm = partToMer(part);
+		const pm = smallHours(part, h) ? "am" : partToMer(part);
 		if (pm === "pm") h = h === 12 ? 12 : h + 12;
 		else if (pm === "am") h = h === 12 ? 0 : h;
 		else if (pick === "auto") {
@@ -729,10 +832,7 @@ function resolveDate(spec: DateSpec, now: Wall, order: "dmy" | "mdy"): { day: Da
 		case "wd": {
 			let delta = (spec.wd - now.wd + 7) % 7;
 			if (spec.mod === "next" && delta === 0) delta = 7;
-			if (spec.mod === "nextweek") {
-				const toMonday = (8 - now.wd) % 7 || 7;
-				delta = toMonday + ((spec.wd + 6) % 7);
-			}
+			if (spec.mod === "nextweek") delta = nextWeekDelta(spec, now);
 			if (spec.mod === "after") delta += 7;
 			return { day: addDays(now.y, now.m, now.d, delta), flexible: delta === 0 && (!spec.mod || spec.mod === "this") ? "week" : null };
 		}
@@ -854,18 +954,37 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 	const parts = of("part");
 	const isUntil = (h: Hit) => untilM.some((u) => follows(u, h));
 	const isFrom = (h: Hit) => fromM.some((u) => follows(u, h));
+	const rec = of("rec");
+	const durs = of("dur");
+	/** Repeats every few minutes or hours, which can run within a day. */
+	const short = rec.some((h) => h.comp.rec.unit === "minute" || h.comp.rec.unit === "hour");
 	const untilDate = dates.find(isUntil);
 	const fromDate = dates.find(isFrom);
 	const mainDates = dates.filter((h) => h !== untilDate && h !== fromDate);
-	const untilTime = times.find(isUntil);
-	const mainTimes = times.filter((h) => h !== untilTime && !isFrom(h));
+	// "until 5" is one clock pattern ("until" is one of its lead words): in a short repeat it's the end.
+	const untilTime = times.find(isUntil) ?? (short ? times.find((h) => /^(?:until|till|til)\s/.test(s.slice(h.start, h.end))) : undefined);
+	// "starting at 9" counts as the time.
+	const mainTimes = times.filter((h) => h !== untilTime);
 
-	const rec = of("rec");
-	const durs = of("dur");
 	const part = (parts[0]?.comp.part ?? mainDates.find((d) => d.comp.part)?.comp.part) as Part | undefined;
-	const clockList = mainTimes.flatMap((h) => h.comp.list);
+	// Outside short repeats, a range of hours goes off at its start: "work tomorrow 9 to 5".
+	const range = short || mainTimes.length ? undefined : of("window")[0];
+	const clockList = range ? [rangeStart(range.comp.a, range.comp.b)] : mainTimes.flatMap((h) => h.comp.list);
+	/** Marks the clocks the resolver took, with the range or "starting" that came with them. */
+	const useClocks = (n = Infinity) => {
+		mainTimes.slice(0, n).forEach(use);
+		use(range);
+		fromM.filter((f) => mainTimes.some((h) => h.used && follows(f, h))).forEach(use);
+	};
 
 	let when: When | null = null;
+	// The other reading, when there was one: see Parsed.alt.
+	let alt: When | undefined;
+	let defaulted = false;
+	// Only one, and only a real other choice: ahead of now and not the same moment.
+	const offer = (w: When) => {
+		if (!alt && when && w.at > now && w.at !== when.at) alt = w;
+	};
 
 	if (rec.length) {
 		// Merge every repeat phrase: "every monday" + "every week" + "every morning".
@@ -886,14 +1005,20 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 		if (parts[0]) use(parts[0]);
 
 		// Day, week, month and year rules need times of day.
+		let otherHalf: number | undefined;
 		if (r.unit !== "minute" && r.unit !== "hour") {
 			let mins: number[] = [];
 			for (const c of clockList) mins.push(clockMinutes(c, rp, "auto")[0]!);
 			mins = [...new Set(mins)].sort((a, b) => a - b);
 			if (!mins.length && rp) mins = [PART_TIME[rp]];
-			if (!mins.length) mins = [r.unit === "day" && r.every === 1 ? defaultTime : defaultTime];
+			if (!mins.length) {
+				mins = [defaultTime];
+				defaulted = true;
+			}
 			rule.times = mins;
-			mainTimes.forEach(use);
+			useClocks();
+			// "every day at 7": the same repeat at 19:00 is the other reading.
+			if (clockList.length === 1) otherHalf = clockMinutes(clockList[0]!, rp, "auto")[1];
 		}
 		if (r.weekdays?.length) {
 			rule.unit = r.unit === "day" ? "week" : rule.unit;
@@ -996,10 +1121,18 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 				untilM.forEach(use);
 			}
 		} else if (untilTime && (rule.unit === "minute" || rule.unit === "hour")) {
-			// "every 10 minutes until 18:00": today only.
-			const endMin = clockMinutes(untilTime.comp.list[0]!, undefined, "auto").find((x) => fromWall(zone, nw.y, nw.m, nw.d, Math.floor(x / 60), x % 60) > now);
-			if (endMin !== undefined) {
-				rule.until = fromWall(zone, nw.y, nw.m, nw.d, Math.floor(endMin / 60), endMin % 60);
+			// "every 10 minutes until 18:00", "until 5": the next time that clock comes round after the start.
+			const from = Math.max(now, rule.start);
+			const fw = toWall(from, zone);
+			const ends = clockMinutes(untilTime.comp.list[0]!, undefined, "auto").flatMap((x) =>
+				[0, 1].map((n) => {
+					const d = addDays(fw.y, fw.m, fw.d, n);
+					return fromWall(zone, d.y, d.m, d.d, Math.floor(x / 60), x % 60);
+				}),
+			);
+			const end = ends.filter((x) => x > from).sort((a, b) => a - b)[0];
+			if (end !== undefined) {
+				rule.until = end;
 				use(untilTime);
 				untilM.forEach(use);
 			}
@@ -1012,10 +1145,16 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 
 		const first = nextAfter(rule, zone, rule.unit === "minute" || rule.unit === "hour" ? Math.max(rule.start - 1, now) : now);
 		if (first !== null) when = { kind: "repeat", rule, at: first };
+		if (otherHalf !== undefined && rule.unit !== "minute" && rule.unit !== "hour") {
+			const other: Rule = { ...structuredClone(rule), times: [otherHalf] };
+			const at = nextAfter(other, zone, now);
+			if (at !== null) offer({ kind: "repeat", rule: other, at });
+		}
 	} else if (durs.length) {
 		const dh = durs[0]!;
 		use(dh);
 		let at = addDur(now, zone, dh.comp.dur);
+		let otherAt: number | undefined;
 		if (durDayish(dh.comp.dur)) {
 			// "in 2 days at 9", or the default time on that day.
 			let w: { y: number; m: number; d: number; wd: number } = toWall(at, zone);
@@ -1025,18 +1164,20 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 				w = addDays(w.y, w.m, w.d, ((wdH.comp.date.wd + 6) % 7) - ((w.wd + 6) % 7));
 				use(wdH);
 			}
-			let mins = clockList.length ? clockMinutes(clockList[0]!, part, "auto")[0]! : part ? PART_TIME[part] : defaultTime;
-			if (clockList.length) mainTimes.forEach(use);
+			const mins = clockList.length ? clockMinutes(clockList[0]!, part, "auto") : [part ? PART_TIME[part] : defaultTime];
+			if (clockList.length) useClocks();
+			else if (!part) defaulted = true;
 			if (parts[0]) use(parts[0]);
-			at = fromWall(zone, w.y, w.m, w.d, Math.floor(mins / 60), mins % 60);
+			at = fromWall(zone, w.y, w.m, w.d, Math.floor(mins[0]! / 60), mins[0]! % 60);
+			// "in 2 days at 7": the other half of that day.
+			if (mins[1] !== undefined && !part) otherAt = fromWall(zone, w.y, w.m, w.d, Math.floor(mins[1] / 60), mins[1] % 60);
 		}
 		when = { kind: "once", at };
+		if (otherAt !== undefined) offer({ kind: "once", at: otherAt });
 	} else if (mainDates.length || clockList.length || parts.length) {
+		// "tomorrow morning" carries its own part.
 		const dh = mainDates[0];
-		if (dh?.comp.part && !parts.length) {
-			/* "tomorrow morning" carries its own part */
-		}
-		mainTimes.slice(0, 1).forEach(use);
+		useClocks(1);
 		if (parts[0]) use(parts[0]);
 		const res = dh ? resolveDate(dh.comp.date, nw, order) : { day: { y: nw.y, m: nw.m, d: nw.d }, flexible: "day" as const };
 		if (res) {
@@ -1044,40 +1185,109 @@ export function parse(text: string, opts: ParseOptions): Parsed {
 			let day = res.day;
 			const p = part ?? dh?.comp.part;
 			const cands = clockList.length ? clockMinutes(clockList[0]!, p, "auto") : [p ? PART_TIME[p] : defaultTime];
+			if (!clockList.length && !p) defaulted = true;
 			const at = (d: Day, min: number) => fromWall(zone, d.y, d.m, d.d, Math.floor(min / 60), min % 60);
 			// "midnight" belongs to the night after the day it was said with.
 			if (p === "midnight" && !clockList.length) day = addDays(day.y, day.m, day.d, 1);
-			let t = cands.map((c) => at(day, c)).find((x) => x > now);
-			if (t === undefined) {
-				if (res.flexible === "day" || (!dh && !clockList.length)) {
-					// A time alone that already passed today: tomorrow, at the first reading.
-					t = at(addDays(day.y, day.m, day.d, 1), cands[0]!);
-					if (cands.length > 1 && !clockList[0]!.mer) {
-						const later = cands.map((c) => at(day, c)).filter((x) => x > now).sort((a, b) => a - b)[0];
-						if (later) t = later;
+			// So do the small hours of a night: "tonight at 1", "friday night at 2". Not when
+			// that night has already begun: "tonight at 1" said at 00:30 is half an hour away.
+			const begun = dh?.comp.date.k === "rel" && dh.comp.date.days === 0 && nw.h < LATE_NIGHT_END;
+			if (dh && p === "night" && clockList.length && !begun && cands.every((c) => c < 5 * 60)) day = addDays(day.y, day.m, day.d, 1);
+			// The moment for these readings of the clock (minutes after midnight), on the day said.
+			const place = (cands: number[]): number => {
+				let t = cands.map((c) => at(day, c)).find((x) => x > now);
+				if (t === undefined) {
+					if (res.flexible === "day" || (!dh && !clockList.length)) {
+						// A time alone that already passed today: tomorrow, at the first reading.
+						t = at(addDays(day.y, day.m, day.d, 1), cands[0]!);
+						if (cands.length > 1 && !clockList[0]!.mer) {
+							const later = cands.map((c) => at(day, c)).filter((x) => x > now).sort((a, b) => a - b)[0];
+							if (later) t = later;
+						}
+					} else if (res.flexible) {
+						t = at(bump(day, res.flexible), cands[0]!);
+					} else {
+						// A set day already gone by ("today at 9" said at 22:00): as written, in the past.
+						t = at(day, cands[0]!);
 					}
-				} else if (res.flexible) {
-					t = at(bump(day, res.flexible), cands[0]!);
-				} else if (dh && dh.comp.date.k === "rel" && dh.comp.date.days === 0) {
-					// "today at 9" said at 10: the next 9 o'clock reading today, else as written.
-					t = at(day, cands[0]!);
-				} else {
-					t = at(day, cands[0]!);
 				}
-			}
-			if (cands.length > 1 && t !== undefined && dh && res.flexible !== "day") {
-				// An unsaid am/pm on another day: the first reading (1-6 pm, 7-11 am).
-				const first = at(day, cands[0]!);
-				if (first > now) t = first;
-			}
+				if (cands.length > 1 && dh && res.flexible !== "day") {
+					// An unsaid am/pm on another day: the first reading (1-6 pm, 7-11 am).
+					const first = at(day, cands[0]!);
+					if (first > now) t = first;
+				}
+				return t;
+			};
+			const t = place(cands);
 			when = { kind: "once", at: t };
+			// "next friday": the friday of next week, or the coming one.
+			const ds = dh?.comp.date;
+			if (ds?.k === "wd") {
+				const other = otherWeekday(ds, nw);
+				const tw = toWall(t, zone);
+				if (other) offer({ kind: "once", at: at(other, tw.h * 60 + tw.mi) });
+			}
+			// "at 7" with no am or pm: the other half of the day, placed by the same rules.
+			if (cands.length === 2 && !p) {
+				const tw = toWall(t, zone);
+				const picked = tw.h * 60 + tw.mi;
+				if (cands.includes(picked)) offer({ kind: "once", at: place(cands.filter((c) => c !== picked)) });
+			}
 		}
 	}
 
 	const used = hits.filter((h) => h.used);
 	let title = cut(text, used);
 	title = cleanTitle(title);
-	return { title, when, found: used.map((h) => `${h.comp.t}:${text.slice(h.start, h.end)}`) };
+	return {
+		title,
+		when,
+		...(when && alt ? { alt } : {}),
+		...(when && defaulted ? { defaulted: true } : {}),
+		found: used.map((h) => `${h.comp.t}:${text.slice(h.start, h.end)}`),
+	};
+}
+
+/**
+ * The other reading of "next friday", when it lands on another day. English
+ * "next friday" and Persian "جمعه هفته بعد" are the friday of next week (weeks
+ * start on Monday in English, Saturday in Persian), and the coming friday is
+ * the other reading. Persian "جمعه بعد" is the coming one, and the same day in
+ * the following Persian week is the other reading.
+ */
+/**
+ * The start of a range like "9 to 5" or "7 to 9pm", with am or pm worked out
+ * from its end when it wasn't said: 9 before 5 is the morning, 7 before 9pm the
+ * evening, and 9 before 17 a 24-hour clock.
+ */
+function rangeStart(a: Clock, b: Clock): Clock {
+	const c = { ...a };
+	if (c.mer || c.h24 || c.h < 1 || c.h > 12) return c;
+	if (b.mer) c.mer = a.h % 12 < b.h % 12 ? b.mer : b.mer === "pm" ? "am" : "pm";
+	else if (b.h > 12) c.h24 = true;
+	else if (a.h % 12 > b.h % 12) c.mer = "am";
+	return c;
+}
+
+/** Days until that weekday in next week. English weeks start on Monday, Persian ones on Saturday. */
+function nextWeekDelta(spec: Extract<DateSpec, { k: "wd" }>, now: Wall): number {
+	const first = spec.satWeek ? 6 : 1;
+	return ((first - now.wd + 7) % 7 || 7) + ((spec.wd - first + 7) % 7);
+}
+
+function otherWeekday(spec: Extract<DateSpec, { k: "wd" }>, now: Wall): Day | null {
+	const coming = (spec.wd - now.wd + 7) % 7 || 7;
+	let delta: number;
+	if (spec.mod === "nextweek") {
+		const nextWeek = nextWeekDelta(spec, now);
+		if (nextWeek === coming) return null;
+		delta = coming;
+	} else if (spec.mod === "next") {
+		const toFriday = (5 - now.wd + 7) % 7;
+		if (coming > toFriday) return null;
+		delta = coming + 7;
+	} else return null;
+	return addDays(now.y, now.m, now.d, delta);
 }
 
 function cut(text: string, used: Hit[]): string {

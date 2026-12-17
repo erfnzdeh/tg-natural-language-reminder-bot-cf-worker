@@ -143,6 +143,35 @@ const cases: Case[] = [
 	["buy milk", "buy milk", null],
 	["in 10 minutes", "", "2026-12-16 10:10"],
 
+	// A bare number right after a day word is the hour
+	["tomorrow 10", "", "2026-12-17 10:00"],
+	["friday 18", "", "2026-12-18 18:00"],
+	["gym today 5", "gym", "2026-12-16 17:00"],
+	["gym tmrw 9", "gym", "2026-12-17 09:00"],
+	["gym tomorow 10", "gym", "2026-12-17 10:00"],
+	["dentist next monday 10", "dentist", "2026-12-21 10:00"],
+	["movie tonight 9", "movie", "2026-12-16 21:00"],
+	["gym day after tomorrow 8", "gym", "2026-12-18 08:00"],
+	["gym tomorow morning 9", "gym", "2026-12-17 09:00"],
+	["dentist mon 10", "dentist", "2026-12-21 10:00"],
+	["gym tomorrow 07", "gym", "2026-12-17 07:00"],
+	["tomorrow 10 with the design team", "with the design team", "2026-12-17 10:00"],
+	["tomorrow 10, call mom", "call mom", "2026-12-17 10:00"],
+	["tomorrow 10 class", "class", "2026-12-17 10:00"],
+	["فردا ۱۰ جلسه", "جلسه", "2026-12-17 10:00"],
+	["جمعه ۱۸ تولد علی", "تولد علی", "2026-12-18 18:00"],
+	["فردا ۱۰ و نیم جلسه", "جلسه", "2026-12-17 10:30"],
+	["امشب ۹ فیلم", "فیلم", "2026-12-16 21:00"],
+	// ...but not a count of things, a unit, or an hour out of range
+	["buy tomorrow 3 apples", "buy 3 apples", "2026-12-17 09:00"],
+	["off friday 2 days", "off 2 days", "2026-12-18 09:00"],
+	["call tomorrow 10 people", "call 10 people", "2026-12-17 09:00"],
+	["read friday 10 pages", "read 10 pages", "2026-12-18 09:00"],
+	["run tomorrow 5 km", "run 5 km", "2026-12-17 09:00"],
+	["dentist friday 24", "dentist 24", "2026-12-18 09:00"],
+	["فردا ۳ تا سیب بخر", "۳ تا سیب بخر", "2026-12-17 09:00"],
+	["tickets friday 2 at 5pm", "tickets 2", "2026-12-18 17:00"],
+
 	// Repeating
 	["check the pie every 10 minutes", "check the pie", "2026-12-16 10:10", "minute"],
 	["water every hour", "water", "2026-12-16 11:00", "hour"],
@@ -203,6 +232,36 @@ const cases: Case[] = [
 	["هر ماه ۱ام اجاره", "اجاره", "2026-12-22 09:00", "month"],
 	["یک روز در میان ورزش", "ورزش", "2026-12-18 09:00", "day"],
 	["call mom ۲۰ دقیقه دیگه", "call mom", "2026-12-16 10:20"],
+
+	// The small hours of a night belong to the next day
+	["sleep tonight at 1", "sleep", "2026-12-17 01:00"],
+	["sleep tonight 1", "sleep", "2026-12-17 01:00"],
+	["call tonight at 12", "call", "2026-12-17 00:00"],
+	["call tonight at midnight", "call", "2026-12-17 00:00"],
+	["party friday night at 2", "party", "2026-12-19 02:00"],
+	["قرص امشب ساعت ۱", "قرص", "2026-12-17 01:00"],
+	["water every night at 1", "water", "2026-12-17 01:00", "day"],
+
+	// "starting at" is the start
+	["stretch every hour starting at 11", "stretch", "2026-12-16 11:00", "hour"],
+	["water every day starting at 9am", "water", "2026-12-17 09:00", "day"],
+
+	// A range of hours goes off at its start; "N to M" in digits is a range
+	["work tomorrow 9 to 5", "work", "2026-12-17 09:00"],
+	["meeting tomorrow 7 to 9pm", "meeting", "2026-12-17 19:00"],
+	["shop friday 10am-2pm", "shop", "2026-12-18 10:00"],
+	["class tomorrow 9:30 till 11", "class", "2026-12-17 09:30"],
+	["call at ten to five", "call", "2026-12-16 16:50"],
+	["call at 10 minutes to 5", "call", "2026-12-16 16:50"],
+	["score 2-1 tomorrow", "score 2-1", "2026-12-17 09:00"],
+
+	// "until" a clock ends a short repeat
+	["water every 10 minutes until 5", "water", "2026-12-16 10:10", "minute"],
+
+	// Persian "next week"
+	["دندونپزشکی جمعه هفته بعد", "دندونپزشکی", "2026-12-25 09:00"],
+	["دندونپزشکی جمعه‌ی هفته‌ی بعد", "دندونپزشکی", "2026-12-25 09:00"],
+	["دندونپزشکی جمعه بعد", "دندونپزشکی", "2026-12-18 09:00"],
 ];
 
 describe("parse", () => {
@@ -246,6 +305,19 @@ describe("parse", () => {
 		expect(loc(p("20 min", { timeOnly: true }).when!.at)).toBe("2026-12-16 10:20");
 	});
 
+	it("reads a bare hour after a day word when answering 'when?' too", () => {
+		expect(loc(p("tomorrow 10", { timeOnly: true }).when!.at)).toBe("2026-12-17 10:00");
+		expect(loc(p("friday 18", { timeOnly: true }).when!.at)).toBe("2026-12-18 18:00");
+		expect(loc(p("فردا ۱۰", { timeOnly: true }).when!.at)).toBe("2026-12-17 10:00");
+	});
+
+	it("keeps 'tomorrow 3 hours' a duration", () => {
+		const r = p("tomorrow 3 hours");
+		expect(r.found).toContain("dur:3 hours");
+		expect(r.found.some((f) => f.startsWith("time:"))).toBe(false);
+		expect(loc(r.when!.at)).toBe("2026-12-16 13:00");
+	});
+
 	it("reads 03/04 in the chosen order", () => {
 		expect(loc(p("x 03/04", { dateOrder: "mdy" }).when!.at)).toBe("2027-03-04 09:00");
 		expect(loc(p("x 03/04", { dateOrder: "dmy" }).when!.at)).toBe("2027-04-03 09:00");
@@ -273,6 +345,30 @@ describe("parse", () => {
 			t = nextAfter(rule!, ZONE, t);
 		}
 		expect(times).toEqual(["2026-12-17 09:00", "2026-12-18 09:00"]);
+	});
+
+	it("ends a short repeat at the next time 'until' names", () => {
+		const until = (text: string, now = NOW) => {
+			const r = p(text, { now });
+			return r.when?.kind === "repeat" && r.when.rule.until !== undefined ? loc(r.when.rule.until) : null;
+		};
+		expect(until("water every 10 minutes until 5")).toBe("2026-12-16 17:00");
+		expect(until("water every 10 minutes until 18:00")).toBe("2026-12-16 18:00");
+		// Said at 19:00, the next 5 o'clock is in the morning.
+		expect(until("water every 10 minutes until 5", Date.parse("2026-12-16T15:30:00Z"))).toBe("2026-12-17 05:00");
+		// After a start, not after now. (Without the comma, "11 until 3" is a daily window.)
+		expect(until("stretch every hour starting at 11, until 3")).toBe("2026-12-16 15:00");
+	});
+
+	it("keeps 'tonight at 1' tonight once the night has begun", () => {
+		// 00:30 on Thursday in Tehran.
+		const r = p("sleep tonight at 1", { now: Date.parse("2026-12-16T21:00:00Z") });
+		expect(loc(r.when!.at)).toBe("2026-12-17 01:00");
+	});
+
+	it("leaves amounts alone in a range", () => {
+		expect(p("buy 1 to 2 kg rice tomorrow").found.some((f) => f.startsWith("window"))).toBe(false);
+		expect(p("call 555-1234 tomorrow").found.some((f) => f.startsWith("window"))).toBe(false);
 	});
 
 	it("repeats inside a window", () => {
@@ -303,6 +399,123 @@ describe("parse", () => {
 		const b = nextAfter(rule!, ny, a)!;
 		expect([loc(a, ny), loc(b, ny)]).toEqual(["2027-03-14 09:00", "2027-03-15 09:00"]);
 		expect(b - a).toBe(24 * 3_600_000);
+	});
+});
+
+describe("alt: the other reading", () => {
+	// Thursday, December 17th 2026, 10:00 in Tehran.
+	const THU = Date.parse("2026-12-17T06:30:00Z");
+	/** [when, alt] in local time, alt null when absent. */
+	const both = (text: string, opts: Partial<Parameters<typeof parse>[1]> = {}) => {
+		const r = p(text, opts);
+		return [r.when ? loc(r.when.at) : null, r.alt ? loc(r.alt.at) : null];
+	};
+
+	it("offers the coming weekday for 'next friday'", () => {
+		expect(both("dentist next friday 6pm", { now: THU })).toEqual(["2026-12-25 18:00", "2026-12-18 18:00"]);
+		expect(both("dentist next Sunday")).toEqual(["2026-12-27 09:00", "2026-12-20 09:00"]);
+		expect(p("dentist next friday 6pm", { now: THU }).alt!.kind).toBe("once");
+	});
+
+	it("prefers the weekday reading over the am/pm one", () => {
+		expect(both("dentist next friday at 6", { now: THU })).toEqual(["2026-12-25 18:00", "2026-12-18 18:00"]);
+	});
+
+	it("has no weekday alt when both readings are the same day", () => {
+		expect(both("dentist next Monday")).toEqual(["2026-12-21 09:00", null]);
+		expect(both("dentist next Wednesday")).toEqual(["2026-12-23 09:00", null]);
+		expect(both("dentist Friday after next")).toEqual(["2026-12-25 09:00", null]);
+		expect(both("dentist this Friday")).toEqual(["2026-12-18 09:00", null]);
+	});
+
+	it("offers the coming Friday for 'جمعه هفته بعد'", () => {
+		const r = p("دندونپزشکی جمعه هفته بعد");
+		expect(loc(r.alt!.at)).toBe("2026-12-18 09:00");
+	});
+
+	it("offers the same day of the next Persian week for 'جمعه بعد'", () => {
+		expect(both("جمعه بعد جلسه")).toEqual(["2026-12-18 09:00", "2026-12-25 09:00"]);
+		for (const text of ["جمعهٔ بعد جلسه", "جمعه‌ی بعد جلسه", "جمعۀ بعد جلسه"]) {
+			const r = p(text);
+			expect(r.title, text).toBe("جلسه");
+			expect([loc(r.when!.at), loc(r.alt!.at)], text).toEqual(["2026-12-18 09:00", "2026-12-25 09:00"]);
+		}
+		// Saturday starts the Persian week: the coming one is already next week's.
+		expect(both("شنبه بعد جلسه")).toEqual(["2026-12-19 09:00", null]);
+	});
+
+	it("offers the other half of the day for a bare hour", () => {
+		expect(both("dinner at 7")).toEqual(["2026-12-16 19:00", "2026-12-17 07:00"]);
+		expect(both("dinner at 11")).toEqual(["2026-12-16 11:00", "2026-12-16 23:00"]);
+		expect(both("dinner at 7:30")).toEqual(["2026-12-16 19:30", "2026-12-17 07:30"]);
+		expect(both("call at 10", { now: Date.parse("2026-12-16T11:22:00Z") })).toEqual(["2026-12-16 22:00", "2026-12-17 10:00"]);
+		expect(both("tomorrow 10")).toEqual(["2026-12-17 10:00", "2026-12-17 22:00"]);
+		expect(both("in 2 days at 7")).toEqual(["2026-12-18 07:00", "2026-12-18 19:00"]);
+		expect(both("dentist this Wednesday at 9")).toEqual(["2026-12-16 21:00", "2026-12-23 09:00"]);
+		expect(both("ساعت ۵ کلاس")).toEqual(["2026-12-16 17:00", "2026-12-17 05:00"]);
+		expect(both("5", { timeOnly: true })).toEqual(["2026-12-16 17:00", "2026-12-17 05:00"]);
+	});
+
+	it("has no alt when the time was clear, or the other half has passed", () => {
+		for (const text of [
+			"dinner 19:30",
+			"dinner 7pm",
+			"dinner at 7 in the morning",
+			"dinner at 0730",
+			"gym tomorrow 07",
+			"dinner at noon",
+			"dinner at midnight",
+			"movie tonight 9",
+			"gym tomorrow morning",
+			"dentist friday",
+			"call John in 20 minutes",
+			"فردا ساعت ۱۰ صبح دندونپزشکی",
+			"buy milk",
+		]) {
+			expect(p(text).alt, text).toBeUndefined();
+		}
+		// Today's 9:00 is gone, and "today" can't move to another day.
+		expect(both("gym today at 9")).toEqual(["2026-12-16 21:00", null]);
+		expect(both("gym today 5")).toEqual(["2026-12-16 17:00", null]);
+	});
+
+	it("offers the same repeat at the other half of the day", () => {
+		const r = p("water every day at 7");
+		expect(r.when!.kind === "repeat" && r.when!.rule.times).toEqual([7 * 60]);
+		expect(loc(r.when!.at)).toBe("2026-12-17 07:00");
+		expect(r.alt!.kind).toBe("repeat");
+		const rule = r.alt!.kind === "repeat" ? r.alt!.rule : null;
+		expect(rule!.unit).toBe("day");
+		expect(rule!.times).toEqual([19 * 60]);
+		expect(loc(r.alt!.at)).toBe("2026-12-16 19:00");
+		expect(nextAfter(rule!, ZONE, r.alt!.at)).toBe(r.alt!.at + 86_400_000);
+
+		const weekly = p("gym every Monday at 6");
+		const wr = weekly.alt!.kind === "repeat" ? weekly.alt!.rule : null;
+		expect([loc(weekly.when!.at), loc(weekly.alt!.at)]).toEqual(["2026-12-21 18:00", "2026-12-21 06:00"]);
+		expect(wr!.weekdays).toEqual([1]);
+	});
+
+	it("has no alt for repeats with several times, a clear time, or minute and hour steps", () => {
+		expect(p("water every day at 9 and 21").alt).toBeUndefined();
+		expect(p("water every day at 9am").alt).toBeUndefined();
+		expect(p("water every morning at 7").alt).toBeUndefined();
+		expect(p("stretch every 2 hours at 8").alt).toBeUndefined();
+		expect(p("water every day").alt).toBeUndefined();
+	});
+});
+
+describe("defaulted", () => {
+	it("is set when the time of day came from the default", () => {
+		for (const text of ["pay rent on the 1st of every month", "dentist friday", "in 2 days", "gym tomorrow", "water every Monday", "dentist next Sunday", "buy tomorrow 3 apples", "فردا نون بخر"]) {
+			expect(p(text).defaulted, text).toBe(true);
+		}
+	});
+
+	it("is absent for a clock, a part of day, or a time from now", () => {
+		for (const text of ["gym tomorrow morning", "call John in 20 minutes", "dinner at 7", "water every morning", "tomorrow 10", "movie tonight", "in 2 days at 7", "water every day at 9am", "فردا صبح نون بخر", "buy milk"]) {
+			expect(p(text).defaulted, text).toBeUndefined();
+		}
 	});
 });
 
