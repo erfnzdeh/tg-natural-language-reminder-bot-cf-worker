@@ -12,6 +12,8 @@ export interface Chat {
 	date_order: "mdy" | "dmy";
 	default_time: number;
 	h12: number;
+	/** 1 once the clock style was chosen (in settings, or by writing am or pm). */
+	h12_set: number;
 	snooze: string;
 	pending: string | null;
 	blocked: number;
@@ -29,18 +31,29 @@ export interface Reminder {
 	status: "active" | "paused" | "stalled" | "done" | "deleted";
 	source_msg: number | null;
 	confirm_msg: number | null;
+	/** The last message that fired it. */
+	fired_msg: number | null;
 	sent_count: number;
 	last_sent_at: number | null;
 	created_at: number;
 }
 
-/** What the chat's next message answers. */
+/**
+ * What the chat's next message answers. `q` is the question's message, so
+ * /cancel can close it. `tries` counts answers that didn't fit: after one,
+ * the next message is treated as a message of its own.
+ */
 export type Pending =
-	| { k: "when"; text: string; src?: number; nonce: string; at: number }
-	| { k: "snooze"; id: number; at: number }
-	| { k: "time"; id: number; at: number }
-	| { k: "rename"; id: number; at: number }
-	| { k: "tz"; at: number };
+	| { k: "when"; text: string; src?: number; nonce: string; at: number; q?: number }
+	| { k: "snooze" | "time"; id: number; at: number; q?: number; tries?: number }
+	| { k: "rename"; id: number; at: number; q?: number }
+	| { k: "tz"; at: number; q?: number; tries?: number }
+	/** An answer to "new time?" that also had words in it: move the reminder, or make a new one? */
+	| { k: "fork"; id: number; text: string; mode: "snooze" | "time"; src: number; nonce: string; at: number; q?: number }
+	| { k: "dt" | "snz"; at: number; q?: number; tries?: number };
+
+/** Snooze buttons for new chats, in minutes. */
+export const DEFAULT_SNOOZE = "15,60,180";
 
 export function ruleOf(r: Reminder): Rule | null {
 	return r.rule ? (JSON.parse(r.rule) as Rule) : null;
@@ -58,13 +71,13 @@ export async function getChat(db: D1Database, id: number): Promise<Chat | null> 
 
 export async function createChat(db: D1Database, c: Pick<Chat, "id" | "type" | "lang" | "zone" | "date_order">, now: number): Promise<Chat> {
 	await db
-		.prepare("INSERT INTO chats (id, type, lang, zone, date_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
-		.bind(c.id, c.type, c.lang, c.zone, c.date_order, now, now)
+		.prepare("INSERT INTO chats (id, type, lang, zone, date_order, snooze, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING")
+		.bind(c.id, c.type, c.lang, c.zone, c.date_order, DEFAULT_SNOOZE, now, now)
 		.run();
 	return (await getChat(db, c.id))!;
 }
 
-const CHAT_FIELDS = new Set(["lang", "zone", "zone_set", "date_order", "default_time", "h12", "snooze", "pending", "blocked", "type"]);
+const CHAT_FIELDS = new Set(["lang", "zone", "zone_set", "date_order", "default_time", "h12", "h12_set", "snooze", "pending", "blocked", "type"]);
 
 export async function updateChat(db: D1Database, id: number, fields: Partial<Chat>, now: number): Promise<void> {
 	const keys = Object.keys(fields).filter((k) => CHAT_FIELDS.has(k));

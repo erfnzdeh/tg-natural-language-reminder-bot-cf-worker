@@ -30,6 +30,8 @@ export interface TgMessage {
 	from?: TgUser;
 	date: number;
 	text?: string;
+	/** Formatting of `text`, in UTF-16 offsets (the same units as JavaScript strings). */
+	entities?: { type: string; offset: number; length: number }[];
 	caption?: string;
 	reply_to_message?: TgMessage;
 	reply_markup?: TgMarkup;

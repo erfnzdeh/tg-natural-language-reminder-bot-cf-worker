@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { Bot } from "../src/bot.ts";
 import { claim, dueRows, sendClaimed, WINDOW } from "../src/deliver.ts";
+import { t } from "../src/i18n.ts";
 import { TelegramError, type TgMessage, type TgUpdate } from "../src/telegram.ts";
-import { fakeTelegram, openDb } from "./d1.ts";
+import { type Call, fakeTelegram, openDb } from "./d1.ts";
+
+const fa = t("fa");
 
 const USER = 42;
 const GROUP = -100777;
@@ -33,6 +36,49 @@ async function say(text: string, extra: Partial<TgMessage> = {}) {
 async function press(data: string, msg?: Partial<TgMessage>) {
 	const m = { message_id: 900, chat: { id: USER, type: "private" as const }, date: 0, text: "", ...msg } as TgMessage;
 	await bot.handle({ update_id: upd++, callback_query: { id: String(upd), from: from(), message: m, data } } as TgUpdate);
+}
+
+/** A message the bot sent, as Telegram hands it back: plain text, with its formatting as entities. */
+function seen(call: Call, extra: Partial<TgMessage> = {}): TgMessage {
+	let text = "";
+	const entities: { type: string; offset: number; length: number }[] = [];
+	const open: { type: string; offset: number }[] = [];
+	const kinds: Record<string, string> = { b: "bold", i: "italic", s: "strikethrough" };
+	const chars: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"' };
+	for (const m of String(call.params.text).matchAll(/<(\/?)([bis])>|&(amp|lt|gt|quot);|([^<&]+|[<&])/g)) {
+		if (m[2] && !m[1]) open.push({ type: kinds[m[2]]!, offset: text.length });
+		else if (m[2]) {
+			const o = open.pop()!;
+			entities.push({ ...o, length: text.length - o.offset });
+		} else if (m[3]) text += chars[m[3]];
+		else text += m[4];
+	}
+	const chat = { id: USER, type: "private" as const };
+	const reply = call.params.reply_parameters?.message_id;
+	return {
+		message_id: call.id!,
+		chat,
+		from: { id: 1, is_bot: true, first_name: "Bot", username: "TestRemindBot" },
+		date: 0,
+		text,
+		entities,
+		reply_markup: call.params.reply_markup,
+		...(reply ? { reply_to_message: { message_id: reply, chat, date: 0 } } : {}),
+		...extra,
+	};
+}
+
+/** The callback data of a message's buttons, in order. */
+function buttons(call: Call): string[] {
+	return (call.params.reply_markup?.inline_keyboard ?? []).flat().map((b: { callback_data: string }) => b.callback_data);
+}
+
+function edits(id?: number) {
+	return tg.calls.filter((c) => c.method === "editMessageText" && (id === undefined || c.params.message_id === id));
+}
+
+function chatRow() {
+	return sqlite.prepare("SELECT * FROM chats").get() as any;
 }
 
 function reminders() {
@@ -94,9 +140,17 @@ describe("creating", () => {
 		expect(rows[0].text).toBe("call mom");
 	});
 
-	it("refuses a time in the past", async () => {
+	it("offers the same time tomorrow for a time in the past", async () => {
 		await say("gym today at 1am");
 		expect(reminders()).toHaveLength(0);
+		const q = tg.sent(USER).at(-1)!;
+		const again = buttons(q)[0]!;
+		expect(again).toMatch(/^wa\|/);
+		await press(again, seen(q));
+		const [r] = reminders();
+		expect(r.text).toBe("gym");
+		// 01:00 Thursday in Tehran.
+		expect(new Date(r.next_at).toISOString()).toBe("2026-12-16T21:30:00.000Z");
 	});
 
 	it("makes repeating reminders", async () => {
@@ -136,7 +190,7 @@ describe("delivering", () => {
 		await say("stretch every 10 minutes");
 		clock += 65 * 60_000;
 		await run();
-		expect(tg.sent(USER).filter((c) => String(c.params.text).includes("stretch") && c.params.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data?.startsWith("sz"))).toHaveLength(1);
+		expect(tg.sent(USER).filter((c) => buttons(c).includes("dn|1"))).toHaveLength(1);
 		expect(reminders()[0].next_at).toBeGreaterThan(clock);
 	});
 
@@ -301,5 +355,248 @@ describe("groups", () => {
 		const [r] = reminders();
 		expect(r.chat_id).toBe(GROUP);
 		expect(r.text).toBe("standup");
+	});
+});
+
+describe("answering questions", () => {
+	it("makes a reminder typed while it was asking for a zone, and keeps the zone", async () => {
+		await say("/timezone");
+		await say("call John in 20 minutes");
+		const [r] = reminders();
+		expect(r?.text).toBe("call John");
+		expect(tg.sent(USER).at(-1)!.params.text).toContain(fa.tzKept("Tehran"));
+		expect(chatRow().zone).toBe("Asia/Tehran");
+	});
+
+	it("asks once more after an answer it can't read, then lets the next message through", async () => {
+		await say("/timezone");
+		await say("hmm");
+		expect(tg.sent(USER).at(-1)!.params.text).toBe(fa.tzUnknown);
+		await say("buy milk");
+		expect(tg.sent(USER).at(-1)!.params.text).toContain(fa.askWhen("buy milk"));
+	});
+
+	it("keeps a repeat when only its time changes", async () => {
+		await say("pills every day at 21");
+		await press("ct|1");
+		await say("9am");
+		const [r] = reminders();
+		expect(JSON.parse(r.rule)).toMatchObject({ unit: "day", every: 1, times: [540] });
+		// 09:00 Thursday in Tehran.
+		expect(new Date(r.next_at).toISOString()).toBe("2026-12-17T05:30:00.000Z");
+	});
+
+	it("asks whether a time with other words moves the reminder or makes a new one", async () => {
+		await say("tea in 1 hour");
+		await press("ct|1");
+		await say("call mom at 5pm");
+		expect(reminders()).toHaveLength(1);
+		const q = tg.sent(USER).at(-1)!;
+		const [move, add] = buttons(q);
+		expect(move).toMatch(/^fk\|\w+\|m$/);
+		await press(add!, seen(q));
+		const rows = reminders();
+		expect(rows.map((r) => r.text)).toEqual(["tea", "call mom"]);
+		expect(rows[0].next_at).toBe(START + 3_600_000);
+	});
+
+	it("moves the reminder when that's the answer to the fork", async () => {
+		await say("tea in 1 hour");
+		await press("ct|1");
+		await say("call mom at 5pm");
+		const q = tg.sent(USER).at(-1)!;
+		await press(buttons(q)[0]!, seen(q));
+		const rows = reminders();
+		expect(rows).toHaveLength(1);
+		// 17:00 in Tehran.
+		expect(new Date(rows[0].next_at).toISOString()).toBe("2026-12-16T13:30:00.000Z");
+	});
+
+	it("keeps a draft whose question another one replaced", async () => {
+		const m = await say("buy milk");
+		const q1 = tg.sent(USER).at(-1)!;
+		await say("call the bank");
+		await press(buttons(q1).find((b) => b.endsWith("|30"))!, seen(q1));
+		const [r] = reminders();
+		expect(r.text).toBe("buy milk");
+		expect(r.next_at).toBe(START + 30 * 60_000);
+		expect(r.source_msg).toBe(m.message_id);
+	});
+
+	it("takes a time sent in reply to an older question", async () => {
+		await say("buy milk");
+		const q1 = tg.sent(USER).at(-1)!;
+		await say("call the bank");
+		await say("6pm", { reply_to_message: seen(q1) });
+		const rows = reminders();
+		expect(rows.map((r) => r.text)).toEqual(["buy milk"]);
+		// The bank question is still open.
+		await say("7pm");
+		expect(reminders().map((r) => r.text)).toEqual(["buy milk", "call the bank"]);
+	});
+});
+
+describe("guesses", () => {
+	it("offer the other reading of a day, and switch to it", async () => {
+		await say("dentist next friday at 6pm");
+		const conf = tg.sent(USER).at(-1)!;
+		const [alt] = buttons(conf);
+		expect(alt).toMatch(/^al\|1\|/);
+		await press(alt!, seen(conf));
+		// The coming Friday, 18:00 in Tehran.
+		expect(new Date(reminders()[0].next_at).toISOString()).toBe("2026-12-18T14:30:00.000Z");
+		expect(buttons(edits(conf.id).at(-1)!).some((b) => b.startsWith("al|"))).toBe(false);
+	});
+
+	it("offer the other half of the day for a repeat", async () => {
+		await say("pills every day at 7");
+		const conf = tg.sent(USER).at(-1)!;
+		expect(buttons(conf)[0]).toBe("ah|1|1140");
+		await press("ah|1|1140", seen(conf));
+		expect(JSON.parse(reminders()[0].rule)).toMatchObject({ unit: "day", times: [1140] });
+	});
+
+	it("say when the time of day was the default", async () => {
+		await say("dentist friday");
+		expect(tg.sent(USER).at(-1)!.params.text).toContain(fa.usedDefault("۰۹:۰۰"));
+	});
+
+	it("read a new time for a repeat as the one closer to its own", async () => {
+		await say("standup every day at 9:30");
+		await press("ct|1");
+		await say("8");
+		expect(JSON.parse(reminders()[0].rule)).toMatchObject({ times: [480] });
+	});
+});
+
+describe("keeping messages current", () => {
+	it("retires the old confirmation when a newer message shows the reminder", async () => {
+		await say("tea in 1 hour");
+		const conf = tg.sent(USER).at(-1)!;
+		await press("rn|1");
+		await say("green tea");
+		const [edit] = edits(conf.id);
+		expect(edit!.params.text).toContain(fa.changedBelow);
+		expect(edit!.params.reply_markup.inline_keyboard).toEqual([]);
+		expect(reminders()[0].confirm_msg).toBe(tg.sent(USER).at(-1)!.id);
+	});
+
+	it("turns Undo into Delete once the reminder has gone off", async () => {
+		await say("stretch every hour");
+		const conf = tg.sent(USER).at(-1)!;
+		expect(JSON.stringify(conf.params.reply_markup)).toContain(fa.b.undo);
+		clock += 3_600_000;
+		await run();
+		const markup = JSON.stringify(edits(conf.id).at(-1)!.params.reply_markup);
+		expect(markup).toContain(fa.b.delete);
+		expect(markup).not.toContain(fa.b.undo);
+	});
+
+	it("takes the buttons off the fired message when the reminder is deleted", async () => {
+		await say("stretch every hour");
+		clock += 3_600_000;
+		await run();
+		const fired = tg.sent(USER).at(-1)!;
+		await press("dl|1");
+		expect(edits(fired.id).at(-1)!.params.reply_markup.inline_keyboard).toEqual([]);
+	});
+});
+
+describe("fired reminders", () => {
+	it("quote the original message, and a repeat offers Skip and Pause with snoozes that fit", async () => {
+		const m = await say("stretch every hour");
+		clock += 3_600_000;
+		await run();
+		const fired = tg.sent(USER).at(-1)!;
+		expect(fired.params.reply_parameters.message_id).toBe(m.message_id);
+		const bs = buttons(fired);
+		expect(bs).toContain("sz|1|15");
+		expect(bs).not.toContain("sz|1|60");
+		expect(bs).toEqual(expect.arrayContaining(["sk|1", "fp|1", "dn|1"]));
+	});
+
+	it("skip the next time of a repeat", async () => {
+		await say("pills every day at 21");
+		const first = reminders()[0].next_at;
+		clock = first;
+		await run();
+		await press("sk|1", { text: "🔔 pills" });
+		expect(reminders()[0].next_at).toBe(first + 2 * 86_400_000);
+	});
+
+	it("pause and resume a repeat", async () => {
+		await say("stretch every hour");
+		clock += 3_600_000;
+		await run();
+		await press("fp|1", { text: "🔔 stretch" });
+		expect(reminders()[0].status).toBe("paused");
+		await press("fr|1", { text: "🔔 stretch" });
+		expect(reminders()[0].status).toBe("active");
+	});
+
+	it("offer this evening when a one-off goes off in the day", async () => {
+		await say("tea in 1 minute");
+		clock += 60_000;
+		await run();
+		const evening = buttons(tg.sent(USER).at(-1)!).find((b) => b.startsWith("sa|"))!;
+		await press(evening, { text: "🔔 tea" });
+		// 19:00 in Tehran.
+		expect(new Date(reminders()[0].snooze_at).toISOString()).toBe("2026-12-16T15:30:00.000Z");
+	});
+});
+
+describe("views and settings", () => {
+	it("say what Resume would do on a paused repeat, and offer it first", async () => {
+		await say("pills every day at 21");
+		await press("ps|1|0");
+		const view = edits(900).at(-1)!;
+		expect(view.params.text).toContain(fa.pausedLong);
+		expect(buttons(view)[0]).toBe("rm|1|0");
+		// The confirmation further up says so too.
+		const conf = edits(reminders()[0].confirm_msg).at(-1)!;
+		expect(conf.params.text).toContain(fa.pausedLong);
+		expect(buttons(conf)[0]).toBe("rm|1|0");
+	});
+
+	it("group the list by day, with a named button for each reminder", async () => {
+		await say("tea in 1 hour");
+		await say("pills every day at 21");
+		await say("dentist in 3 days");
+		await say("/list");
+		const list = tg.sent(USER).at(-1)!;
+		expect(list.params.text).toContain(fa.lToday);
+		expect(list.params.text).toContain(fa.lLater);
+		expect(list.params.reply_markup.inline_keyboard[0][0].text).toContain("tea");
+	});
+
+	it("pick a default time from a menu, or take a typed one", async () => {
+		await say("/settings");
+		await press("st|dt");
+		expect(buttons(edits().at(-1)!)).toContain("st|dt|600");
+		await press("st|dt|600");
+		expect(chatRow().default_time).toBe(600);
+		await press("st|dtx");
+		await say("7:15");
+		expect(chatRow().default_time).toBe(435);
+	});
+
+	it("take typed snooze buttons", async () => {
+		await say("/settings");
+		await press("st|snzx");
+		await say("10m 45m 2h");
+		expect(chatRow().snooze).toBe("10,45,120");
+	});
+
+	it("ask about the guessed zone on /start, and not again", async () => {
+		await say("/start");
+		expect(buttons(tg.sent(USER).at(-1)!)).toEqual(["zy", "zc"]);
+		await say("tea in 1 hour");
+		expect(tg.sent(USER).at(-1)!.params.text).not.toContain("/timezone");
+	});
+
+	it("switch to a 12-hour clock for someone who writes 5pm", async () => {
+		await say("call mom at 5pm", { from: from("en") });
+		expect(tg.sent(USER).at(-1)!.params.text).toContain("5:00 PM");
+		expect(chatRow()).toMatchObject({ h12: 1, h12_set: 1 });
 	});
 });

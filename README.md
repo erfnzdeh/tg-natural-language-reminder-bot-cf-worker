@@ -15,15 +15,15 @@ It's a rebuild of the reminder side of [@SkeddyBot](https://t.me/SkeddyBot): rem
 - `every 30 minutes from 9 to 17 drink water`
 - `فردا ساعت ۱۰ صبح به مامان زنگ بزن`
 
-If there's no time in it, the bot asks when, with a few quick choices. Send `/formats` for everything it understands.
+If there's no time in it, the bot asks when, with a few quick choices. If the time has already passed, it offers the same time tomorrow. When it had to guess (`next Friday`, or `at 7` without am or pm), the confirmation has a button for the other reading. A question never gets in the way: send a new reminder instead of answering and the bot makes that one. Send `/formats` for everything it understands.
 
-**When it arrives,** tap a snooze button (15 min, 30 min, 1 hour, 3 hours, 1 day by default) or **Other time** and type any time. **Done** clears the buttons. A repeating reminder moves on to its next time by itself.
+**When it arrives,** it quotes the message you wrote. Tap a snooze button (15 min, 1 hour and 3 hours by default, plus **This evening** or **Tomorrow** when they fit) or **Other time** and type any time. A repeating reminder has **Skip next** and **Pause** instead, and moves on to its next time by itself. **Done** clears the buttons.
 
-**Change it.** Edit your original message and the reminder follows. Reply to any of the bot's messages about a reminder with a new time to move it. The confirmation has buttons to rename, delete (with undo) and pause.
+**Change it.** Edit your original message and the reminder follows. Reply to any of the bot's messages about a reminder with a new time to move it. The confirmation has buttons to change the time, rename and delete (Undo, until it first goes off). Giving a repeat a new time of day keeps its days. The newest message about a reminder is the one kept up to date, and older ones point to it.
 
 | Command | What it does |
 | --- | --- |
-| `/list` | Your reminders, with buttons to open each one |
+| `/list` | Your reminders by day (today, tomorrow, later, paused), with a button for each |
 | `/remind text and time` | A new reminder. In groups this (or `/add`) is how you make one |
 | `/formats` | The times, dates and repeats it understands |
 | `/timezone` | Change your time zone: a city, an offset like `+03:30`, or just your current time |
@@ -39,14 +39,14 @@ If there's no time in it, the bot asks when, with a few quick choices. Send `/fo
 | Kind | Examples |
 | --- | --- |
 | From now | in 20 min, in 2h30m, in an hour and a half, in twenty five minutes, 10 minutes later |
-| Clock | at 7, at 7pm, 19:30, 7.30pm, noon, midnight, half past 8, quarter to 9 |
+| Clock | at 7, at 7pm, 19:30, 7.30pm, noon, midnight, half past 8, quarter to 9, 9 to 5 (goes off at 9) |
 | Days | today, tonight, tomorrow morning, day after tomorrow, on Friday, next Monday, Friday after next, this weekend |
 | Dates | Dec 25, 25 December 2027, on the 15th, 25.12, 12/25, 2027-01-05, end of the month |
 | Repeats | every 10 minutes, every day at 9, every weekday, every Mon and Thu at 18:00, every other week, every month on the 1st, every last day of the month, every year on March 5, yearly |
-| Limits | every 30 min from 9 to 17, every day until Friday, daily for 2 weeks, every Friday starting next week, every day except Sunday |
+| Limits | every 30 min from 9 to 17, every 10 minutes until 5, every hour starting at 9, every day until Friday, daily for 2 weeks, every Friday starting next week, every day except Sunday |
 | Persian | ۲۰ دقیقه دیگه, فردا ساعت ۱۰ صبح, پنجشنبه عصر, هر روز ساعت ۸, هر شنبه و سه‌شنبه, ۱۵ دی, هر ماه ۱ام |
 
-A few rules decide the unclear cases. A day without a time uses your default time (9:00 unless you change it). Morning is 9:00, noon 12:00, afternoon 15:00, evening 19:00 and night 21:00. An hour without am or pm is the next one coming up, except that 1 to 6 means the afternoon first. `next Friday` is the Friday of next week. Before 4 AM, `tomorrow` means the day that's about to start, since you haven't slept yet. To try a phrase without Telegram:
+A few rules decide the unclear cases. A day without a time uses your default time (9:00 unless you change it), and the confirmation says so. Morning is 9:00, noon 12:00, afternoon 15:00, evening 19:00 and night 21:00, and `tonight at 1` is after midnight. A number right after a day is the hour: `tomorrow 10`, `friday 18`, `فردا ۱۰`. An hour without am or pm is the next one coming up, except that 1 to 6 means the afternoon first, and the confirmation offers the other half of the day. `next Friday` is the Friday of next week, with a button for the coming one. Before 4 AM, `tomorrow` means the day that's about to start, since you haven't slept yet. To try a phrase without Telegram:
 
 ```bash
 node scripts/try.ts "dentist next Friday at 6pm" --tz Europe/London
@@ -154,7 +154,7 @@ Telegram sends each message, edit and button press to the Worker at `/webhook`, 
 
 A cron trigger runs the Worker once a minute. Each run takes the reminders due before the next run, marks them as taken in one batch (so an overlapping run can't send them twice), then waits for each one's exact second and sends it. Waiting doesn't use CPU time, so reminders arrive on the second they're set for, not just in the right minute. Repeats move to their next time, worked out in the person's time zone, so daylight saving changes don't shift them. A send that fails is retried a minute later.
 
-The parts: `src/parse.ts` is the language parser, `src/recur.ts` finds the next time of a repeat, `src/bot.ts` handles messages and buttons, `src/deliver.ts` sends what's due, `src/db.ts` has the queries and `src/telegram.ts` the Telegram client. The tables are in `migrations/0001_init.sql`.
+The parts: `src/parse.ts` is the language parser, `src/recur.ts` finds the next time of a repeat, `src/bot.ts` handles messages and buttons, `src/deliver.ts` sends what's due, `src/db.ts` has the queries and `src/telegram.ts` the Telegram client. The tables are in `migrations/`.
 
 ### Does it really fit in the free tier?
 
@@ -162,7 +162,7 @@ The parts: `src/parse.ts` is the language parser, `src/recur.ts` finds the next 
 | --- | --- | --- |
 | Worker requests | 100,000 a day | One per message or button press, plus 1,440 cron runs |
 | CPU time | 10 ms per request | Parsing a message takes well under 1 ms |
-| Subrequests | 50 per request | Each run sends up to 40 reminders itself and hands the rest to more runs of itself |
+| Subrequests | 50 per request | Each run sends up to 24 reminders itself (a reminder's first send also updates its confirmation) and hands the rest to more runs of itself |
 | D1 rows read | 5 million a day | A handful per message and per reminder sent |
 | D1 rows written | 100,000 a day | About 2 per reminder sent and 1 to 3 per message |
 | D1 storage | 500 MB per database | A few hundred bytes per reminder |

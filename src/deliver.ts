@@ -9,13 +9,17 @@
 import type { Chat, Reminder } from "./db.ts";
 import { dueOf, ruleOf } from "./db.ts";
 import { nextAfter } from "./recur.ts";
-import { firedKeyboard, firedText } from "./render.ts";
+import { confirmKeyboard, details, firedKeyboard, firedText } from "./render.ts";
 import { TelegramError, type TgApi, type TgMessage } from "./telegram.ts";
 
-export type Row = Reminder & Pick<Chat, "zone" | "lang" | "h12" | "snooze" | "type"> & { chat_blocked: number };
+export type Row = Reminder & Pick<Chat, "zone" | "lang" | "h12" | "snooze" | "type" | "default_time"> & { chat_blocked: number };
 
-/** Sends per invocation: the free plan allows 50 subrequests. */
-export const PER_JOB = 40;
+/**
+ * Reminders per invocation: the free plan allows 50 subrequests, and each
+ * reminder takes up to two (the send, and on its first send an edit of its
+ * confirmation).
+ */
+export const PER_JOB = 24;
 /** How far ahead a run looks: up to the next run. */
 export const WINDOW = 60_000;
 
@@ -32,7 +36,7 @@ export async function dueRows(db: D1Database, until: number, limit = 400): Promi
 	return (
 		await db
 			.prepare(
-				`SELECT r.*, c.zone, c.lang, c.h12, c.snooze, c.type, c.blocked AS chat_blocked
+				`SELECT r.*, c.zone, c.lang, c.h12, c.snooze, c.type, c.default_time, c.blocked AS chat_blocked
 				 FROM reminders r JOIN chats c ON c.id = r.chat_id
 				 WHERE r.status = 'active' AND r.due_at IS NOT NULL AND r.due_at <= ?
 				 ORDER BY r.due_at LIMIT ?`,
@@ -80,7 +84,7 @@ export const sleep: Wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Sends claimed reminders in time order, waiting for each one's second. */
 export async function sendClaimed(db: D1Database, api: TgApi, items: Claimed[], clock: () => number = Date.now, wait: Wait = sleep): Promise<{ sent: number; failed: number }> {
 	const sorted = [...items].sort((a, b) => a.at - b.at);
-	const done: { id: number; at: number }[] = [];
+	const done: { id: number; at: number; msg: number | null }[] = [];
 	const retry: Claimed[] = [];
 	const stalled = new Set<number>();
 	let blockedUntil = 0;
@@ -98,16 +102,19 @@ export async function sendClaimed(db: D1Database, api: TgApi, items: Claimed[], 
 			retry.push(c);
 			continue;
 		}
-		const chat = { zone: r.zone, lang: r.lang, h12: r.h12, snooze: r.snooze } as Chat;
+		const chat = { zone: r.zone, lang: r.lang, h12: r.h12, snooze: r.snooze, default_time: r.default_time } as Chat;
 		try {
-			await api.call<TgMessage>("sendMessage", {
+			const sent = await api.call<TgMessage>("sendMessage", {
 				chat_id: r.chat_id,
 				text: firedText(r, chat, clock(), c.next_at),
 				parse_mode: "HTML",
 				link_preview_options: { is_disabled: true },
-				reply_markup: firedKeyboard(r, chat),
+				reply_markup: firedKeyboard(r, chat, clock()),
+				// Quote what the person wrote, so the reminder comes with its context.
+				...(r.source_msg ? { reply_parameters: { message_id: r.source_msg, allow_sending_without_reply: true } } : {}),
 			});
-			done.push({ id: r.id, at: clock() });
+			done.push({ id: r.id, at: clock(), msg: sent?.message_id ?? null });
+			if (r.confirm_msg && !r.sent_count) await refreshConfirmation(api, c, chat, clock());
 		} catch (e) {
 			if (e instanceof TelegramError && e.unreachable) {
 				stalled.add(r.chat_id);
@@ -122,7 +129,7 @@ export async function sendClaimed(db: D1Database, api: TgApi, items: Claimed[], 
 
 	const now = clock();
 	const stmts: D1PreparedStatement[] = [];
-	for (const d of done) stmts.push(db.prepare("UPDATE reminders SET sent_count = sent_count + 1, last_sent_at = ? WHERE id = ?").bind(d.at, d.id));
+	for (const d of done) stmts.push(db.prepare("UPDATE reminders SET sent_count = sent_count + 1, last_sent_at = ?, fired_msg = COALESCE(?, fired_msg) WHERE id = ?").bind(d.at, d.msg, d.id));
 	for (const c of retry) {
 		if (stalled.has(c.row.chat_id)) continue;
 		// Not sent: put the time back as a snooze so the next run tries again.
@@ -144,6 +151,25 @@ export async function sendClaimed(db: D1Database, api: TgApi, items: Claimed[], 
 	}
 	if (stmts.length) await db.batch(stmts);
 	return { sent: done.length, failed: retry.length };
+}
+
+/**
+ * After a reminder's first send, its confirmation still shows the time that
+ * just passed and an Undo button. Show the state after this send instead.
+ */
+async function refreshConfirmation(api: TgApi, c: Claimed, chat: Chat, now: number): Promise<void> {
+	const r = c.row;
+	const after: Reminder = { ...r, next_at: c.next_at, snooze_at: c.snooze_at, status: dueOf(c.next_at, c.snooze_at) === null ? "done" : "active", sent_count: r.sent_count + 1 };
+	await api
+		.call("editMessageText", {
+			chat_id: r.chat_id,
+			message_id: r.confirm_msg,
+			text: details(after, chat, now),
+			parse_mode: "HTML",
+			link_preview_options: { is_disabled: true },
+			reply_markup: confirmKeyboard(after, chat),
+		})
+		.catch(() => {});
 }
 
 export function chunk<T>(xs: T[], n: number): T[][] {

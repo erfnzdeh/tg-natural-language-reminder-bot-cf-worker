@@ -65,6 +65,8 @@ export function openDb() {
 export interface Call {
 	method: string;
 	params: Record<string, any>;
+	/** The message_id a sendMessage got. */
+	id?: number;
 }
 
 /** A Telegram that records calls, numbers messages, and can be told to fail. */
@@ -74,10 +76,14 @@ export function fakeTelegram() {
 	const fail = new Map<number, TelegramError>();
 	const api: TgApi = {
 		async call<T>(method: string, params: Record<string, unknown>): Promise<T> {
-			calls.push({ method, params: params as Record<string, any> });
+			const call: Call = { method, params: params as Record<string, any> };
+			calls.push(call);
 			const chat = Number(params.chat_id);
 			if (method === "sendMessage" && fail.has(chat)) throw fail.get(chat)!;
-			if (method === "sendMessage") return { message_id: ++nextId, chat: { id: chat, type: "private" }, date: 0, text: params.text } as T;
+			if (method === "sendMessage") {
+				call.id = ++nextId;
+				return { message_id: call.id, chat: { id: chat, type: "private" }, date: 0, text: params.text } as T;
+			}
 			return true as T;
 		},
 	};

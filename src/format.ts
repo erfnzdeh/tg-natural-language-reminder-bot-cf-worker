@@ -48,20 +48,27 @@ export function date(t: number, f: Fmt, now: number): string {
 	return `${WD_EN[w.wd]}, ${MON_EN[w.m - 1]} ${w.d}${w.y !== n.y ? `, ${w.y}` : ""}`;
 }
 
-/** "today at 19:30", "tomorrow at 09:00", "Fri, Dec 18 at 12:00" */
-export function when(t: number, f: Fmt, now: number): string {
+/** "today", "tomorrow", "Friday", "Fri, Dec 25": the day part of `when`. */
+export function day(t: number, f: Fmt, now: number): string {
 	const w = toWall(t, f.zone);
 	const n = toWall(now, f.zone);
 	const days = dayDiff(n, w);
-	const time = clock(w.h * 60 + w.mi, f);
 	// Before 4 AM "tomorrow" reads as the coming morning (as the parser takes it), so name the day instead.
 	const late = n.h < 4 && days >= 1;
-	if (f.lang === "fa") {
-		const day = days === 0 ? "امروز" : days === 1 && !late ? "فردا" : days === 2 && !late ? "پس‌فردا" : days === -1 ? "دیروز" : date(t, f, now);
-		return `${day} ساعت ${time}`;
-	}
-	const day = days === 0 ? "today" : days === 1 && !late ? "tomorrow" : days === -1 ? "yesterday" : days >= 1 && days < 7 ? WD_EN_LONG[w.wd]! : date(t, f, now);
-	return `${day} at ${time}`;
+	if (f.lang === "fa") return days === 0 ? "امروز" : days === 1 && !late ? "فردا" : days === 2 && !late ? "پس‌فردا" : days === -1 ? "دیروز" : date(t, f, now);
+	return days === 0 ? "today" : days === 1 && !late ? "tomorrow" : days === -1 ? "yesterday" : days >= 1 && days < 7 ? WD_EN_LONG[w.wd]! : date(t, f, now);
+}
+
+/** The time of day of an instant, as the user reads it. */
+export function clockAt(t: number, f: Fmt): string {
+	const w = toWall(t, f.zone);
+	return clock(w.h * 60 + w.mi, f);
+}
+
+/** "today at 19:30", "tomorrow at 09:00", "Fri, Dec 18 at 12:00" */
+export function when(t: number, f: Fmt, now: number): string {
+	const d = day(t, f, now);
+	return f.lang === "fa" ? `${d} ساعت ${clockAt(t, f)}` : `${d} at ${clockAt(t, f)}`;
 }
 
 /** "in 20 min", "in 2 h 5 min", "in 3 days" */
@@ -79,6 +86,10 @@ export function relative(t: number, f: Pick<Fmt, "lang">, now: number): string {
 		const h = Math.floor(s / 3600);
 		const m = Math.round((s % 3600) / 60);
 		out = fa ? `${faDigits(h)} ساعت${m ? ` و ${faDigits(m)} دقیقه` : ""}` : `${h} h${m ? ` ${m} min` : ""}`;
+	} else if (s < 2 * 86400) {
+		// "in 26 h" says more than "in 1 day" for anything under two days.
+		const h = Math.round(s / 3600);
+		out = fa ? `${faDigits(h)} ساعت` : `${h} h`;
 	} else {
 		const d = Math.round(s / 86400);
 		out = fa ? `${faDigits(d)} روز` : `${d} day${d === 1 ? "" : "s"}`;
