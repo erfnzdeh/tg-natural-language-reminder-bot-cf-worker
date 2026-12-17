@@ -715,11 +715,17 @@ function clockMinutes(c: Clock, part: Part | undefined, pick: "am" | "pm" | "aut
 	return [h * 60 + c.mi];
 }
 
+/** Until this hour, "tomorrow" still means the day that is about to start. */
+const LATE_NIGHT_END = 4;
+
 function resolveDate(spec: DateSpec, now: Wall, order: "dmy" | "mdy"): { day: Day; flexible: "week" | "year" | "month" | null } | null {
 	const today = { y: now.y, m: now.m, d: now.d };
 	switch (spec.k) {
-		case "rel":
-			return { day: addDays(now.y, now.m, now.d, spec.days), flexible: null };
+		case "rel": {
+			// Before 4 AM people haven't slept yet: "tomorrow" is the coming morning.
+			const days = spec.days >= 1 && now.h < LATE_NIGHT_END ? spec.days - 1 : spec.days;
+			return { day: addDays(now.y, now.m, now.d, days), flexible: null };
+		}
 		case "wd": {
 			let delta = (spec.wd - now.wd + 7) % 7;
 			if (spec.mod === "next" && delta === 0) delta = 7;

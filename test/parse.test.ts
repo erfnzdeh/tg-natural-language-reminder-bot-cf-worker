@@ -228,6 +228,18 @@ describe("parse", () => {
 		expect(r.when!.at).toBeLessThan(NOW);
 	});
 
+	it("reads 'tomorrow' before 4 AM as the coming day", () => {
+		const late = Date.parse("2026-12-16T21:30:00Z"); // 01:00 on Dec 17 in Tehran
+		expect(loc(p("milk tomorrow at 8", { now: late }).when!.at)).toBe("2026-12-17 08:00");
+		expect(loc(p("milk tomorrow", { now: late }).when!.at)).toBe("2026-12-17 09:00");
+		expect(loc(p("milk day after tomorrow", { now: late }).when!.at)).toBe("2026-12-18 09:00");
+		expect(loc(p("فردا ساعت ۸ شیر", { now: late }).when!.at)).toBe("2026-12-17 08:00");
+		expect(loc(p("milk today at 8", { now: late }).when!.at)).toBe("2026-12-17 08:00");
+		expect(loc(p("milk in 1 day", { now: late }).when!.at)).toBe("2026-12-18 09:00");
+		const four = Date.parse("2026-12-17T00:30:00Z"); // 04:00 on Dec 17 in Tehran
+		expect(loc(p("milk tomorrow at 8", { now: four }).when!.at)).toBe("2026-12-18 08:00");
+	});
+
 	it("takes a bare number as a clock time only when answering 'when?'", () => {
 		expect(p("5").when).toBeNull();
 		expect(loc(p("5", { timeOnly: true }).when!.at)).toBe("2026-12-16 17:00");

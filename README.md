@@ -46,7 +46,7 @@ If there's no time in it, the bot asks when, with a few quick choices. Send `/fo
 | Limits | every 30 min from 9 to 17, every day until Friday, daily for 2 weeks, every Friday starting next week, every day except Sunday |
 | Persian | ۲۰ دقیقه دیگه, فردا ساعت ۱۰ صبح, پنجشنبه عصر, هر روز ساعت ۸, هر شنبه و سه‌شنبه, ۱۵ دی, هر ماه ۱ام |
 
-A few rules decide the unclear cases. A day without a time uses your default time (9:00 unless you change it). Morning is 9:00, noon 12:00, afternoon 15:00, evening 19:00 and night 21:00. An hour without am or pm is the next one coming up, except that 1 to 6 means the afternoon first. `next Friday` is the Friday of next week. To try a phrase without Telegram:
+A few rules decide the unclear cases. A day without a time uses your default time (9:00 unless you change it). Morning is 9:00, noon 12:00, afternoon 15:00, evening 19:00 and night 21:00. An hour without am or pm is the next one coming up, except that 1 to 6 means the afternoon first. `next Friday` is the Friday of next week. Before 4 AM, `tomorrow` means the day that's about to start, since you haven't slept yet. To try a phrase without Telegram:
 
 ```bash
 node scripts/try.ts "dentist next Friday at 6pm" --tz Europe/London
