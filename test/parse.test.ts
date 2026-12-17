@@ -305,3 +305,17 @@ describe("parse", () => {
 		expect(b - a).toBe(24 * 3_600_000);
 	});
 });
+
+describe("day labels late at night", () => {
+	it("names the day instead of saying tomorrow before 4 AM", async () => {
+		const { when } = await import("../src/format.ts");
+		const late = Date.parse("2026-12-16T22:00:00Z"); // 01:30 on Thu Dec 17 in Tehran
+		const fri = Date.parse("2026-12-18T17:09:00Z"); // Fri 20:39
+		const thu = Date.parse("2026-12-17T04:30:00Z"); // Thu 08:00
+		const en = { lang: "en" as const, zone: ZONE, h12: false, order: "dmy" as const };
+		expect(when(fri, en, late)).toBe("Friday at 20:39");
+		expect(when(thu, en, late)).toBe("today at 08:00");
+		expect(when(fri, en, NOW)).toBe("Friday at 20:39");
+		expect(when(thu, en, NOW)).toBe("tomorrow at 08:00");
+	});
+});

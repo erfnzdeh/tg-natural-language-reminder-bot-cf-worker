@@ -54,11 +54,13 @@ export function when(t: number, f: Fmt, now: number): string {
 	const n = toWall(now, f.zone);
 	const days = dayDiff(n, w);
 	const time = clock(w.h * 60 + w.mi, f);
+	// Before 4 AM "tomorrow" reads as the coming morning (as the parser takes it), so name the day instead.
+	const late = n.h < 4 && days >= 1;
 	if (f.lang === "fa") {
-		const day = days === 0 ? "امروز" : days === 1 ? "فردا" : days === 2 ? "پس‌فردا" : days === -1 ? "دیروز" : date(t, f, now);
+		const day = days === 0 ? "امروز" : days === 1 && !late ? "فردا" : days === 2 && !late ? "پس‌فردا" : days === -1 ? "دیروز" : date(t, f, now);
 		return `${day} ساعت ${time}`;
 	}
-	const day = days === 0 ? "today" : days === 1 ? "tomorrow" : days === -1 ? "yesterday" : days > 1 && days < 7 ? WD_EN_LONG[w.wd]! : date(t, f, now);
+	const day = days === 0 ? "today" : days === 1 && !late ? "tomorrow" : days === -1 ? "yesterday" : days >= 1 && days < 7 ? WD_EN_LONG[w.wd]! : date(t, f, now);
 	return `${day} at ${time}`;
 }
 
