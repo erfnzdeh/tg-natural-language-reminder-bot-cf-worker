@@ -126,6 +126,19 @@ This points your bot at the Worker and fills in its command menu. Now send it `i
 - **Command menu:** edit the lists in `src/index.ts`, deploy, and repeat step 5.
 - **Database changes:** add a new file in `migrations/` and apply it as in step 4.
 
+## A spare username (optional)
+
+`redirect/` is a second, tiny Worker for a backup username. It answers every private message with "Please use @yourbot instead" and a button that opens the real bot, straight from the webhook response, so it costs nothing beyond one request per message. Mine runs on @outofmilk_bot. To use it, create the second bot with BotFather, set `TARGET` in `redirect/cloudflare.config.ts` to your main bot's username, then:
+
+```bash
+cd redirect
+npm install
+npx cf deploy --secrets-file <its-secrets-file>.json
+curl -X POST -H "x-setup-key: <ITS_RANDOM_STRING>" https://outofmilk-redirect.<your-subdomain>.workers.dev/setup
+```
+
+The secrets file has the same two keys as in step 3, with the second bot's token.
+
 ## If something doesn't work
 
 - **The bot doesn't reply:** open `https://api.telegram.org/bot<YOUR_TOKEN>/getWebhookInfo`. The `url` should be your Worker's address ending in `/webhook`, and `last_error_message` usually says what went wrong.
